@@ -17,22 +17,10 @@ import PracticeTab from "./components/PracticeTab";
 import ProgressTab from "./components/ProgressTab";
 import BookmarksTab from "./components/BookmarksTab";
 import HistoryTab from "./components/HistoryTab";
+import { TestSummary } from "@/app/types";
 
 // Định nghĩa kiểu dữ liệu
-interface TestSummary {
-  id: number;
-  testGuid: string;
-  title: string;
-  slug?: string;
-  type?: string;
-  duration: number;
-  totalQuestions: number;
-  totalParticipants?: number;
-  completed?: boolean;
-  isExplanationPremiumRequired?: boolean;
-  canViewExplanation?: boolean;
-  createdAt?: string;
-}
+
 
 export default function PracticePage() {
   const [tests, setTests] = useState<TestSummary[]>([]);

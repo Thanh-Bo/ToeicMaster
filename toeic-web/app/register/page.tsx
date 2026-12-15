@@ -42,13 +42,14 @@ export default function RegisterPage() {
       ),
     },
   ];
+  /// auto change slide every 5 seconds
   useEffect(() => {
     const timer = setInterval(() => {
       setCurrentSlide((prev) => (prev + 1) % slides.length);
     }, 5000);
     return () => clearInterval(timer);
   }, [slides.length]);
-
+  /// check register
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);

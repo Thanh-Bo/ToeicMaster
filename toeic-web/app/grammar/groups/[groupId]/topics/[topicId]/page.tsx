@@ -2,10 +2,11 @@
 
 import { useState, useEffect } from "react";
 import { useParams } from "next/navigation";
-import { GrammarTopic, Grammar, QuestionGrammar } from "@/app/types";
+
 import { grammarService } from "@/app/services/grammarService";
 import { GrammarTopicRulesList } from "@/app/components/grammar/GrammarTopicRulesList";
 import { Loader } from "lucide-react";
+import { Grammar, GrammarTopic, QuestionGrammar } from "@/app/types/grammar";
 
 export default function GrammarTopicDetailsPage() {
   const params = useParams();

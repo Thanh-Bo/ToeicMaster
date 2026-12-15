@@ -27,6 +27,27 @@ namespace ToeicMaster.API.Models.Exam
         public List<int> Flags { get; set; } = new();
 
         public DateTime CompletedAt { get; set; }
+
+        /// <summary>
+        /// Group-level data (passage text, media, cached translations) is sent ONCE per group
+        /// instead of being repeated on every question. Questions reference their group via GroupId.
+        /// This keeps a Part 7 result payload small (54 questions would otherwise duplicate each
+        /// passage + translation up to 5 times).
+        /// </summary>
+        public List<ResultGroupDto> Groups { get; set; } = new();
+    }
+
+    public class ResultGroupDto
+    {
+        public int GroupId { get; set; }
+        public int PartNumber { get; set; }
+        public string? PartName { get; set; }
+        public string? GroupContent { get; set; }
+        public string? ImageUrl { get; set; }
+        public string? AudioUrl { get; set; }
+        public string? Transcript { get; set; }
+        public string? GroupContentTranslation { get; set; } // Cached translation of GroupContent
+        public string? TranscriptTranslation { get; set; }   // Cached translation of Transcript
         public List<ResultQuestionDto> Questions { get; set; } = new();
     }
 
@@ -38,22 +59,12 @@ namespace ToeicMaster.API.Models.Exam
         public string UserSelected { get; set; } = string.Empty; // Đáp án user chọn (VD: "A")
         public string CorrectOption { get; set; } = string.Empty; // Đáp án đúng (VD: "B")
         public bool IsCorrect { get; set; }
-        public string? ShortExplanation { get; set; }
-        public string? FullExplanation { get; set; }
+
+        // Explanations are NOT included in the list payload anymore (they are multi-KB HTML blobs).
+        // The client fetches them on demand via POST /tests/explain-question/{id}.
         public bool ExplanationLocked { get; set; }
         public List<ResultAnswerDto> Answers { get; set; } = new();
-
         public int? GroupId { get; set; }
-        public string? GroupContent { get; set; }
-
-        // Thêm các trường cho Part 1, 2
-        public int PartNumber { get; set; }
-        public string? PartName { get; set; }
-        public string? ImageUrl { get; set; }
-        public string? AudioUrl { get; set; }
-        public string? Transcript { get; set; }
-        public string? GroupContentTranslation { get; set; } // Cached translation of TextContent
-        public string? TranscriptTranslation { get; set; }   // Cached translation of Transcript
     }
 
     public class ResultAnswerDto

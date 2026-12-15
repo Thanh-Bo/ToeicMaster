@@ -40,8 +40,7 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-// Routes không cần đăng nhập
-const publicRoutes = ["/", "/login", "/register"];
+
 
 // Routes cần đăng nhập
 const protectedRoutes = ["/profile", "/history", "/tests", "/results"];
@@ -52,6 +51,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
 
+  // Save user data
+  const saveUser = (user : User)=> {
+    Cookies.set("user", JSON.stringify(user), {expires: 7});
+  }
   // Check auth on mount
   useEffect(() => {
     const initAuth = async () => {
@@ -64,10 +67,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setUser(JSON.parse(userCookie));
 
           // Sau đó refresh từ API để đảm bảo data mới nhất
-          const response = await authService.getMe();
-          const userData = response.data;
-          setUser(userData);
-          Cookies.set("user", JSON.stringify(userData), { expires: 7 });
+          const {data} = await authService.getMe();
+          
+          setUser(data);
+          saveUser(data);
         } catch (error) {
           // Token hết hạn hoặc lỗi -> xóa và logout
           console.error("Auth init error:", error);
@@ -110,7 +113,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     setUser(userData);
   };
-
+  // Register 
   const register = async (
     email: string,
     password: string,
@@ -168,36 +171,4 @@ export function useAuth() {
     throw new Error("useAuth must be used within an AuthProvider");
   }
   return context;
-}
-
-// HOC để bảo vệ route (optional usage)
-export function withAuth<P extends object>(Component: React.ComponentType<P>) {
-  return function ProtectedRoute(props: P) {
-    const { user, loading } = useAuth();
-    const router = useRouter();
-    const pathname = usePathname();
-
-    useEffect(() => {
-      if (!loading && !user) {
-        router.push(`/login?redirect=${encodeURIComponent(pathname)}`);
-      }
-    }, [user, loading, router, pathname]);
-
-    if (loading) {
-      return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50">
-          <div className="text-center">
-            <div className="animate-spin rounded-full h-12 w-12 border-t-2 border-blue-600 mx-auto mb-4"></div>
-            <p className="text-gray-500">Đang tải...</p>
-          </div>
-        </div>
-      );
-    }
-
-    if (!user) {
-      return null;
-    }
-
-    return <Component {...props} />;
-  };
 }

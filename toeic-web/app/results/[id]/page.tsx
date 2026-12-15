@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -38,6 +38,13 @@ import { AnswerOptionResult } from "@/app/components/results/AnswerOptionResult"
 import toast from "react-hot-toast";
 
 const BASE_URL = "http://localhost:5298";
+
+// Nội dung note mặc định khi lưu bookmark (hàm thuần, không phụ thuộc state)
+const getSmartDefaultNote = (q: any) => {
+  if (!q.userSelected) return "Chưa làm được"; // Bỏ qua
+  if (q.isCorrect) return "Lưu để tham khảo"; // Đúng
+  return "Cần ôn lại lỗi sai"; // Sai
+};
 
 interface PartGroup {
   partNumber: number;
@@ -130,18 +137,79 @@ export default function ResultPage() {
       return s;
     });
 
+  // Bản mới nhất của partGroups cho các callback ổn định (không phải tạo lại hàm mỗi render)
+  const partGroupsRef = useRef<PartGroup[]>([]);
+  useEffect(() => {
+    partGroupsRef.current = partGroups;
+  }, [partGroups]);
+
+  // Tìm câu hỏi theo id trong dữ liệu mới nhất
+  const findQuestion = useCallback((qId: number) => {
+    for (const part of partGroupsRef.current) {
+      for (const group of part.groups) {
+        for (const q of group.questions) {
+          if (q.questionId === qId) return q;
+        }
+      }
+    }
+    return null;
+  }, []);
+
+  // Cập nhật 1 câu hỏi theo kiểu immutable -> React.memo của ResultQuestionItem
+  // chỉ render lại đúng câu vừa thay đổi thay vì cả 54 câu.
+  const patchQuestion = useCallback((qId: number, patch: (q: any) => any) => {
+    setPartGroups((prev) =>
+      prev.map((part) => {
+        let partChanged = false;
+        const groups = part.groups.map((group) => {
+          if (!group.questions.some((qq: any) => qq.questionId === qId))
+            return group;
+          partChanged = true;
+          return {
+            ...group,
+            questions: group.questions.map((qq: any) =>
+              qq.questionId === qId ? patch(qq) : qq,
+            ),
+          };
+        });
+        return partChanged ? { ...part, groups } : part;
+      }),
+    );
+  }, []);
+
   // Load kết quả và gom nhóm theo Part
   useEffect(() => {
     if (!attemptId) return;
     const fetchResult = async () => {
       try {
         const response = await testService.getResult(attemptId);
-        setResult(response.data);
+        const payload: any = response.data;
 
-        if (response.data?.questions) {
+        // API gửi dữ liệu của group (đoạn văn, media, bản dịch) ĐÚNG 1 LẦN cho mỗi group,
+        // câu hỏi chỉ tham chiếu tới groupId. Làm phẳng ở đây để phần render bên dưới
+        // tiếp tục dùng được các field cấp câu hỏi như trước.
+        const flatQuestions: any[] = [];
+        (payload?.groups || []).forEach((group: any) => {
+          (group.questions || []).forEach((q: any) => {
+            flatQuestions.push({
+              ...q,
+              groupId: group.groupId,
+              partNumber: group.partNumber,
+              partName: group.partName,
+              groupContent: group.groupContent,
+              imageUrl: group.imageUrl,
+              audioUrl: group.audioUrl,
+              transcript: group.transcript,
+              groupContentTranslation: group.groupContentTranslation,
+              transcriptTranslation: group.transcriptTranslation,
+            });
+          });
+        });
+
+        if (flatQuestions.length > 0) {
           const partsMap = new Map<number, PartGroup>();
 
-          response.data.questions.forEach((q: any) => {
+          flatQuestions.forEach((q: any) => {
             const partNum = q.partNumber || 5;
             const partName = q.partName || `Part ${partNum}`;
 
@@ -184,7 +252,7 @@ export default function ResultPage() {
           // Pre-populate cached translations from DB (avoid calling AI again)
           const cachedContent: Record<number, string> = {};
           const cachedTranscript: Record<number, string> = {};
-          response.data.questions.forEach((q: any) => {
+          flatQuestions.forEach((q: any) => {
             if (q.groupId) {
               if (q.groupContentTranslation)
                 cachedContent[q.groupId] = q.groupContentTranslation;
@@ -197,6 +265,8 @@ export default function ResultPage() {
           if (Object.keys(cachedTranscript).length > 0)
             setTranscriptTranslations(cachedTranscript);
         }
+
+        setResult({ ...payload, questions: flatQuestions });
       } catch (error) {
         console.error("Lỗi tải kết quả:", error);
         alert("Không tìm thấy kết quả bài thi!");
@@ -253,29 +323,8 @@ export default function ResultPage() {
     };
   }, [result]);
 
-  // 1. Hàm tính toán nội dung Note mặc định (Logic cốt lõi)
-  const getSmartDefaultNote = (q: any) => {
-    if (!q.userSelected) return "Chưa làm được"; // Bỏ qua
-    if (q.isCorrect) return "Lưu để tham khảo"; // Đúng
-    return "Cần ôn lại lỗi sai"; // Sai
-  };
-
-  // 2. Logic xử lý khi bấm nút Bookmark
-  const handleClickBookmark = (q: any) => {
-    // Nếu đã có trong bookmark -> Xóa ngay (như cũ)
-    if (bookmarkedQuestions.has(q.questionId)) {
-      handleRemoveBookmark(q.questionId);
-      return;
-    }
-
-    // Nếu chưa có -> Chuẩn bị dữ liệu và mở Modal
-    setPendingBookmarkId(q.questionId);
-    setSmartDefaultNote(getSmartDefaultNote(q)); // <--- Tự động điền note
-    setBookmarkModalOpen(true);
-  };
-
-  // 3. Hàm xóa bookmark (tách ra cho gọn)
-  const handleRemoveBookmark = async (questionId: number) => {
+  // 2. Hàm xóa bookmark (tách ra cho gọn)
+  const handleRemoveBookmark = useCallback(async (questionId: number) => {
     setBookmarkLoading(questionId);
     try {
       await bookmarkService.remove(questionId);
@@ -297,7 +346,33 @@ export default function ResultPage() {
     } finally {
       setBookmarkLoading(null);
     }
-  };
+  }, []);
+
+  // 3. Logic xử lý khi bấm nút Bookmark
+  const handleClickBookmark = useCallback(
+    (q: any) => {
+      // Nếu đã có trong bookmark -> Xóa ngay (như cũ)
+      if (bookmarkedQuestions.has(q.questionId)) {
+        handleRemoveBookmark(q.questionId);
+        return;
+      }
+
+      // Nếu chưa có -> Chuẩn bị dữ liệu và mở Modal
+      setPendingBookmarkId(q.questionId);
+      setSmartDefaultNote(getSmartDefaultNote(q)); // <--- Tự động điền note
+      setBookmarkModalOpen(true);
+    },
+    [bookmarkedQuestions, handleRemoveBookmark],
+  );
+
+  // Nút bookmark của từng câu nhận questionId -> tham chiếu hàm này KHÔNG đổi giữa các lần render
+  const handleToggleBookmarkById = useCallback(
+    (questionId: number) => {
+      const q = findQuestion(questionId);
+      if (q) handleClickBookmark(q);
+    },
+    [findQuestion, handleClickBookmark],
+  );
 
   // 4. Hàm lưu bookmark (được gọi khi bấm Save trên Modal)
   const handleSaveBookmark = async (note: string) => {
@@ -413,144 +488,92 @@ export default function ResultPage() {
   };
 
   // --- LOGIC MỚI: Xử lý Bật/Tắt Giải thích ---
-  // --- LOGIC MỚI ĐÃ SỬA ---
-  const handleViewExplanation = async (qId: number) => {
-    // 1. Tìm vị trí câu hỏi trong mảng (Lưu index để update cho nhanh)
-    let partIndex = -1,
-      groupIndex = -1,
-      qIndex = -1;
-    let questionData: any = null;
+  const handleViewExplanation = useCallback(
+    async (qId: number) => {
+      const questionData = findQuestion(qId);
+      if (!questionData) return;
 
-    partGroups.forEach((p, pIdx) =>
-      p.groups.forEach((g, gIdx) =>
-        g.questions.forEach((q, qIdx) => {
-          if (q.questionId === qId) {
-            questionData = q;
-            partIndex = pIdx;
-            groupIndex = gIdx;
-            qIndex = qIdx;
-          }
-        }),
-      ),
-    );
+      // CASE 1: Nếu đang MỞ -> Đóng lại ngay lập tức (Ưu tiên cao nhất)
+      if (questionData.isExplanationOpen) {
+        patchQuestion(qId, (q) => ({ ...q, isExplanationOpen: false }));
+        return;
+      }
 
-    if (!questionData) return;
+      // CASE 2: Nếu đang ĐÓNG -> Muốn Mở
+      // 2a. Nếu bị khoá do chưa mua Premium
+      if (questionData.explanationLocked) {
+        window.location.href = "/subscription";
+        return;
+      }
 
-    // CASE 1: Nếu đang MỞ -> Đóng lại ngay lập tức (Ưu tiên cao nhất)
-    if (questionData.isExplanationOpen) {
-      setPartGroups((prev) => {
-        // Copy mảng để update (Immutable)
-        const newParts = [...prev];
-        // Lưu ý: Cần clone object ở các cấp độ sâu hơn nếu muốn chuẩn React strict mode,
-        // nhưng ở đây ta làm nhanh bằng cách mutate object trong mảng copy (vẫn trigger render)
-        const targetQ =
-          newParts[partIndex].groups[groupIndex].questions[qIndex];
-        targetQ.isExplanationOpen = false;
-        return newParts;
-      });
-      return;
-    }
+      if (questionData.shortExplanation || questionData.fullExplanation) {
+        patchQuestion(qId, (q) => ({ ...q, isExplanationOpen: true }));
+        return;
+      }
 
-    // CASE 2: Nếu đang ĐÓNG -> Muốn Mở
-    // 2a. Nếu đã có dữ liệu rồi (không cần fetch lại)
-    if (questionData.explanationLocked) {
-      window.location.href = "/subscription";
-      return;
-    }
-
-    if (questionData.shortExplanation || questionData.fullExplanation) {
-      setPartGroups((prev) => {
-        const newParts = [...prev];
-        const targetQ =
-          newParts[partIndex].groups[groupIndex].questions[qIndex];
-        targetQ.isExplanationOpen = true;
-        return newParts;
-      });
-      return;
-    }
-
-    // 2b. Nếu chưa có dữ liệu -> Gọi API
-    setLoadingExplainIds((prev) => new Set(prev).add(qId));
-    try {
-      const data = await testService.getQuestionExplanation(qId);
-      setPartGroups((prev) => {
-        const newParts = [...prev];
-        const targetQ =
-          newParts[partIndex].groups[groupIndex].questions[qIndex];
-
-        targetQ.shortExplanation = data.shortExplanation;
-        targetQ.fullExplanation = data.fullExplanation;
-        targetQ.isExplanationOpen = true;
-
-        return newParts;
-      });
-    } catch (error) {
-      console.error(error);
-      alert("Không thể tải giải thích lúc này.");
-    } finally {
-      setLoadingExplainIds((prev) => {
-        const next = new Set(prev);
-        next.delete(qId);
-        return next;
-      });
-    }
-  };
+      // 2b. Nếu chưa có dữ liệu -> Gọi API (đã có trong DB thì server trả về ngay)
+      setLoadingExplainIds((prev) => new Set(prev).add(qId));
+      try {
+        const data = await testService.getQuestionExplanation(qId);
+        patchQuestion(qId, (q) => ({
+          ...q,
+          shortExplanation: data.shortExplanation,
+          fullExplanation: data.fullExplanation,
+          isExplanationOpen: true,
+        }));
+      } catch (error) {
+        console.error(error);
+        alert("Không thể tải giải thích lúc này.");
+      } finally {
+        setLoadingExplainIds((prev) => {
+          const next = new Set(prev);
+          next.delete(qId);
+          return next;
+        });
+      }
+    },
+    [findQuestion, patchQuestion],
+  );
 
   // --- Admin: tạo lại giải thích cho một câu ---
-  const handleRegenerateExplanation = async (qId: number) => {
-    const ok = window.confirm(
-      "Tạo lại giải thích cho câu này? Giải thích hiện tại sẽ bị thay thế.",
-    );
-    if (!ok) return;
-
-    setRegeneratingExplanationIds((prev) => new Set(prev).add(qId));
-    try {
-      const data = await testService.regenerateExplanation(qId);
-      setPartGroups((prev) =>
-        prev.map((part) => ({
-          ...part,
-          groups: part.groups.map((group) => ({
-            ...group,
-            questions: group.questions.map((qq: any) =>
-              qq.questionId === qId
-                ? {
-                    ...qq,
-                    shortExplanation: data.shortExplanation,
-                    fullExplanation: data.fullExplanation,
-                    isExplanationOpen: true,
-                  }
-                : qq,
-            ),
-          })),
-        })),
+  const handleRegenerateExplanation = useCallback(
+    async (qId: number) => {
+      const ok = window.confirm(
+        "Tạo lại giải thích cho câu này? Giải thích hiện tại sẽ bị thay thế.",
       );
-    } catch {
-      alert("Không thể tạo lại giải thích. Vui lòng thử lại.");
-    } finally {
-      setRegeneratingExplanationIds((prev) => {
-        const next = new Set(prev);
-        next.delete(qId);
-        return next;
-      });
-    }
-  };
+      if (!ok) return;
+
+      setRegeneratingExplanationIds((prev) => new Set(prev).add(qId));
+      try {
+        const data = await testService.regenerateExplanation(qId);
+        patchQuestion(qId, (q) => ({
+          ...q,
+          shortExplanation: data.shortExplanation,
+          fullExplanation: data.fullExplanation,
+          isExplanationOpen: true,
+        }));
+      } catch {
+        alert("Không thể tạo lại giải thích. Vui lòng thử lại.");
+      } finally {
+        setRegeneratingExplanationIds((prev) => {
+          const next = new Set(prev);
+          next.delete(qId);
+          return next;
+        });
+      }
+    },
+    [patchQuestion],
+  );
 
   // --- LOGIC MỚI: Xử lý Bật/Tắt Chi tiết (Premium) ---
-  const handleToggleDetail = (qId: number) => {
-    setPartGroups((prev) =>
-      prev.map((part) => ({
-        ...part,
-        groups: part.groups.map((group) => ({
-          ...group,
-          questions: group.questions.map((q) =>
-            q.questionId === qId ? { ...q, isDetailOpen: !q.isDetailOpen } : q,
-          ),
-        })),
-      })),
-    );
-  };
+  const handleToggleDetail = useCallback(
+    (qId: number) => {
+      patchQuestion(qId, (q) => ({ ...q, isDetailOpen: !q.isDetailOpen }));
+    },
+    [patchQuestion],
+  );
 
-  const handleScrollToQuestion = (qId: number) => {
+  const handleScrollToQuestion = useCallback((qId: number) => {
     const element = document.getElementById(`question-${qId}`);
     if (element) {
       const headerOffset = 100;
@@ -561,30 +584,58 @@ export default function ResultPage() {
       setCurrentQuestionId(qId);
       setShowMobileNav(false);
     }
-  };
+  }, []);
 
+  // Theo dõi câu đang xem bằng IntersectionObserver.
+  // Trước đây mỗi sự kiện scroll đều querySelectorAll + getBoundingClientRect cho TẤT CẢ câu
+  // (forced synchronous layout mỗi frame) -> trang 54 câu bị giật và trông như đang tải mãi.
   useEffect(() => {
     if (!result) return;
 
-    const handleScroll = () => {
-      const questions = document.querySelectorAll('[id^="question-"]');
-      let closestId: number | null = null;
-      let closestDistance = Infinity;
+    const nodes = Array.from(
+      document.querySelectorAll<HTMLElement>('[id^="question-"]'),
+    );
+    if (nodes.length === 0) return;
 
-      questions.forEach((el) => {
-        const rect = el.getBoundingClientRect();
-        const distance = Math.abs(rect.top - 120);
-        if (distance < closestDistance) {
-          closestDistance = distance;
-          closestId = Number(el.id.replace("question-", ""));
+    const intersecting = new Set<Element>();
+    let frame = 0;
+
+    const update = () => {
+      frame = 0;
+      let bestId: number | null = null;
+      let bestTop = Infinity;
+
+      // Chỉ đo những câu đang nằm trong viewport (vài phần tử), không phải cả trang
+      for (const el of Array.from(intersecting)) {
+        const top = el.getBoundingClientRect().top;
+        if (top < bestTop) {
+          bestTop = top;
+          bestId = Number(el.id.replace("question-", ""));
         }
-      });
+      }
 
-      if (closestId) setCurrentQuestionId(closestId);
+      if (bestId !== null)
+        setCurrentQuestionId((prev) => (prev === bestId ? prev : bestId));
     };
 
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) intersecting.add(entry.target);
+          else intersecting.delete(entry.target);
+        });
+        if (!frame) frame = requestAnimationFrame(update);
+      },
+      // Bỏ qua phần header sticky, chỉ tính vùng nội dung phía trên màn hình
+      { rootMargin: "-100px 0px -55% 0px", threshold: 0 },
+    );
+
+    nodes.forEach((node) => observer.observe(node));
+
+    return () => {
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+    };
   }, [result]);
 
   // Helper function to format transcript translation with proper grid layout
@@ -614,6 +665,23 @@ export default function ResultPage() {
       })
       .join("");
   };
+
+  // Context value phải ổn định: nếu không, MỌI câu hỏi (kể cả đã memo) sẽ re-render
+  // mỗi lần currentQuestionId đổi trong lúc scroll.
+  const resultActionsValue = useMemo(
+    () => ({
+      canRegenerateExplanation: isAdmin,
+      regeneratingIds: regeneratingExplanationIds,
+      onRegenerateExplanation: handleRegenerateExplanation,
+      flaggedIds: flaggedIds,
+    }),
+    [
+      isAdmin,
+      regeneratingExplanationIds,
+      handleRegenerateExplanation,
+      flaggedIds,
+    ],
+  );
 
   if (loading)
     return (
@@ -678,12 +746,7 @@ export default function ResultPage() {
 
   return (
     <ResultActionsProvider
-      value={{
-        canRegenerateExplanation: isAdmin,
-        regeneratingIds: regeneratingExplanationIds,
-        onRegenerateExplanation: handleRegenerateExplanation,
-        flaggedIds: flaggedQuestionIds,
-      }}
+      value={resultActionsValue}
     >
       <div className="min-h-screen bg-white dark:bg-zinc-950 pb-24 lg:pb-10 font-sans">
       <header className="bg-white dark:bg-zinc-950 shadow-sm border-b border-gray-200 dark:border-zinc-700 sticky top-0 z-50">
@@ -921,7 +984,6 @@ export default function ResultPage() {
                             >
                               <ResultQuestionItem
                                 q={q}
-                                currentQuestionId={currentQuestionId}
                                 isBookmarked={bookmarkedQuestions.has(
                                   q.questionId,
                                 )}
@@ -931,7 +993,7 @@ export default function ResultPage() {
                                 isExplainLoading={loadingExplainIds.has(
                                   q.questionId,
                                 )}
-                                onToggleBookmark={() => handleClickBookmark(q)}
+                                onToggleBookmark={handleToggleBookmarkById}
                                 onViewExplanation={handleViewExplanation}
                                 onToggleDetail={handleToggleDetail}
                               />
@@ -975,7 +1037,6 @@ export default function ResultPage() {
                             >
                               <ResultQuestionItem
                                 q={q}
-                                currentQuestionId={currentQuestionId}
                                 isBookmarked={bookmarkedQuestions.has(
                                   q.questionId,
                                 )}
@@ -985,7 +1046,7 @@ export default function ResultPage() {
                                 isExplainLoading={loadingExplainIds.has(
                                   q.questionId,
                                 )}
-                                onToggleBookmark={() => handleClickBookmark(q)}
+                                onToggleBookmark={handleToggleBookmarkById}
                                 onViewExplanation={handleViewExplanation}
                                 onToggleDetail={handleToggleDetail}
                               />
@@ -1199,7 +1260,6 @@ export default function ResultPage() {
                             >
                               <ResultQuestionItem
                                 q={q}
-                                currentQuestionId={currentQuestionId}
                                 isBookmarked={bookmarkedQuestions.has(
                                   q.questionId,
                                 )}
@@ -1209,9 +1269,7 @@ export default function ResultPage() {
                                 isExplainLoading={loadingExplainIds.has(
                                   q.questionId,
                                 )}
-                                // Truyền các hàm xử lý xuống
-
-                                onToggleBookmark={() => handleClickBookmark(q)}
+                                onToggleBookmark={handleToggleBookmarkById}
                                 onViewExplanation={handleViewExplanation}
                                 onToggleDetail={handleToggleDetail}
                               />
@@ -1588,7 +1646,6 @@ export default function ResultPage() {
                             >
                               <ResultQuestionItem
                                 q={q}
-                                currentQuestionId={currentQuestionId}
                                 isBookmarked={bookmarkedQuestions.has(
                                   q.questionId,
                                 )}
@@ -1598,8 +1655,7 @@ export default function ResultPage() {
                                 isExplainLoading={loadingExplainIds.has(
                                   q.questionId,
                                 )}
-                                // Truyền các hàm xử lý xuống
-                                onToggleBookmark={() => handleClickBookmark(q)}
+                                onToggleBookmark={handleToggleBookmarkById}
                                 onViewExplanation={handleViewExplanation}
                                 onToggleDetail={handleToggleDetail}
                               />

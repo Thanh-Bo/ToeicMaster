@@ -18,6 +18,12 @@ export const testService = {
       : `/tests/${testGuid}/full`;
     return axiosClient.get(url);
   },
+
+  // 2b. Chỉ lấy metadata của đề (title, duration, số câu, danh sách Part).
+  //     Dùng cho trang chọn Part - KHÔNG kéo câu hỏi về.
+  getTestInfo: (testGuid: string) => {
+    return axiosClient.get(`/tests/${testGuid}/summary`);
+  },
   // 3. Nộp bài (Sẽ dùng sau)
   submit: (data: any) => {
     return axiosClient.post("/tests/submit", data);

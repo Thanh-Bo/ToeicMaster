@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import { ChevronDown, ChevronUp, Crown, Loader, Lock, Unlock } from "lucide-react";
 import { adminService } from "@/app/services/adminService";
-import type { Grammar, GrammarTopic, QuestionGrammar } from "@/app/types";
+
+import { Grammar, GrammarTopic, QuestionGrammar } from "@/app/types/grammar";
 
 interface GrammarGroup {
   id: number;

@@ -4,9 +4,10 @@ import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { grammarService } from "@/app/services/grammarService";
-import type { GrammarTopic } from "@/app/types";
+
 import { ChevronLeft, BookOpen, Layers, Loader } from "lucide-react";
 import { PageHeader } from "@/app/components";
+import { GrammarTopic } from "@/app/types/grammar";
 
 interface GrammarGroup {
   id: number;

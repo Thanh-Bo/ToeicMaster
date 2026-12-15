@@ -80,24 +80,13 @@ namespace ToeicMaster.API.Controllers
 
             if (user == null)
             {
-                var conn = _context.Database.GetDbConnection();
-                _logger.LogWarning(
-                    "LOGIN DEBUG: no user found for email '{Email}' (server: {Server}, database: {Database})",
-                    request.Email,
-                    conn.DataSource,
-                    conn.Database);
+                
                 return Unauthorized(new { message = "Email hoặc mật khẩu không đúng." });
             }
 
             var passwordMatches = BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash);
-            var loginConn = _context.Database.GetDbConnection();
-            _logger.LogWarning(
-                "LOGIN DEBUG: user {UserId} found (server: {Server}, database: {Database}), passwordMatches={PasswordMatches}",
-                user.Id,
-                loginConn.DataSource,
-                loginConn.Database,
-                passwordMatches);
-
+           
+          
             // Verify Password
             if (!passwordMatches)
             {

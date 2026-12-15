@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Claims;
 using System.Text.Json;
 using Dapper;
@@ -23,6 +24,26 @@ namespace ToeicMaster.API.Controllers
         private readonly IDistributedCache _cache;
         private readonly AiExplanationService _aiService;
         private readonly IPremiumService _premiumService;
+
+        /// <summary>
+        /// Bumped whenever cached result payloads become stale (e.g. a passage translation is saved).
+        /// It is part of every result cache key, so old entries are simply never read again.
+        /// </summary>
+        private static long _resultCacheVersion;
+
+        /// <summary>
+        /// One gate per attempt GUID so concurrent requests (React StrictMode runs effects twice in dev,
+        /// and two tabs also race) do not all rebuild the same heavy result payload at the same time.
+        /// </summary>
+        private static readonly ConcurrentDictionary<string, SemaphoreSlim> ResultBuildGates = new();
+
+        // Key includes the owner id: a cached payload must never be served to another user.
+        private static string ResultCacheKey(int userId, Guid attemptGuid) =>
+            $"test_result_v{Interlocked.Read(ref _resultCacheVersion)}_{userId}_{attemptGuid}";
+
+        /// <summary>Invalidates every cached result payload (cheap: only bumps a version number).</summary>
+        internal static void InvalidateResultCache() =>
+            Interlocked.Increment(ref _resultCacheVersion);
 
         public TestsController(
             DapperContext dapperContext,
@@ -157,6 +178,47 @@ namespace ToeicMaster.API.Controllers
                 return NotFound(new { message = "Không tìm thấy đề thi." });
 
             return await BuildTestFullDataAsync(test.Id, parts);
+        }
+
+        // Public endpoint - metadata only, NO questions/answers.
+        // Used by the test overview page (choose parts), which only needs the title and the
+        // part breakdown. Before this existed that page downloaded the whole exam via /full.
+        [HttpGet("{testGuid:guid}/summary")]
+        public async Task<IActionResult> GetTestSummary(Guid testGuid)
+        {
+            var info = await _efContext
+                .Tests
+                .AsNoTracking()
+                .Where(t => t.TestGuid == testGuid)
+                .Select(t => new TestInfoDto
+                {
+                    Id = t.Id,
+                    TestGuid = t.TestGuid,
+                    Title = t.Title,
+                    Duration = t.Duration ?? 0,
+                    TotalQuestions = t.TotalQuestions ?? 0,
+                    IsExplanationPremiumRequired = t.IsExplanationPremiumRequired,
+                })
+                .FirstOrDefaultAsync();
+
+            if (info == null)
+                return NotFound(new { message = "Không tìm thấy đề thi." });
+
+            // Số câu theo từng Part (1 query nhỏ, 7 dòng) để client không phải hardcode.
+            info.Parts = await _efContext
+                .Parts
+                .AsNoTracking()
+                .Where(p => p.TestId == info.Id)
+                .OrderBy(p => p.PartNumber)
+                .Select(p => new PartSummaryDto
+                {
+                    PartNumber = p.PartNumber ?? 0,
+                    Name = p.Name,
+                    QuestionCount = p.QuestionGroups.SelectMany(g => g.Questions).Count(),
+                })
+                .ToListAsync();
+
+            return Ok(info);
         }
 
 #if DEBUG
@@ -418,19 +480,52 @@ namespace ToeicMaster.API.Controllers
         [Authorize]
         public async Task<IActionResult> GetTestResult(Guid attemptGuid)
         {
-            var attempt = await _efContext
-                .TestAttempts.Include(t => t.Test)
-                .FirstOrDefaultAsync(a => a.AttemptGuid == attemptGuid);
-            
-            if (attempt == null)
-                return NotFound("Không tìm thấy bài làm.");
-
             var userIdStr = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-            if (string.IsNullOrEmpty(userIdStr) || attempt.UserId != int.Parse(userIdStr))
-                return NotFound("Không tìm thấy bài làm."); // Return 404 to prevent enumeration attacks
+            if (!int.TryParse(userIdStr, out var userId))
+                return Unauthorized();
 
-            var result = await BuildResultDataAsync(attempt);
-            return Ok(result);
+            var cacheKey = ResultCacheKey(userId, attemptGuid);
+            var gate = ResultBuildGates.GetOrAdd(attemptGuid.ToString(), _ => new SemaphoreSlim(1, 1));
+
+            await gate.WaitAsync();
+            try
+            {
+                // Double-check inside the gate: a second request that queued behind the first
+                // gets the payload straight from the cache instead of re-running the queries.
+                var cachedBytes = await _cache.GetAsync(cacheKey);
+                if (cachedBytes != null)
+                {
+                    var cachedResult = JsonSerializer.Deserialize<TestResultDetailDto>(cachedBytes);
+                    if (cachedResult != null)
+                        return Ok(cachedResult);
+                }
+
+                var attempt = await _efContext
+                    .TestAttempts
+                    .AsNoTracking()
+                    .Include(t => t.Test)
+                    .FirstOrDefaultAsync(a => a.AttemptGuid == attemptGuid);
+
+                if (attempt == null || attempt.UserId != userId)
+                    return NotFound("Không tìm thấy bài làm."); // 404 to prevent enumeration attacks
+
+                var result = await BuildResultDataAsync(attempt);
+
+                await _cache.SetAsync(
+                    cacheKey,
+                    JsonSerializer.SerializeToUtf8Bytes(result),
+                    new DistributedCacheEntryOptions
+                    {
+                        AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(5),
+                    }
+                );
+
+                return Ok(result);
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
 #if DEBUG
@@ -461,32 +556,81 @@ namespace ToeicMaster.API.Controllers
             var selectedParts = ParsePartNumbers(attempt.Parts);
             var isFullTest = selectedParts.Count == 0;
 
-            // Lấy các câu hỏi của bài thi (chỉ các Part đã chọn)
-            var questionsQuery = _efContext
-                .Questions
+            // 1. Groups (passage text, media, cached translations) - loaded ONCE per group.
+            //    Previously every question row carried the whole group, so a Part 7 payload
+            //    repeated each passage (and its translation) up to 5 times.
+            var groupsQuery = _efContext
+                .QuestionGroups
                 .AsNoTracking()
-                .Include(q => q.Answers)
-                .Include(q => q.Group)
-                    .ThenInclude(g => g.Part)
-                .Where(q => q.Group.Part.TestId == attempt.TestId);
+                .Where(g => g.Part.TestId == attempt.TestId);
 
             if (!isFullTest)
             {
-                questionsQuery = questionsQuery.Where(q =>
-                    selectedParts.Contains(q.Group.Part.PartNumber ?? 0));
+                groupsQuery = groupsQuery.Where(g =>
+                    selectedParts.Contains(g.Part.PartNumber ?? 0));
             }
 
-            var allQuestions = await questionsQuery
-                .OrderBy(q => q.Group.Part.PartNumber)
-                .ThenBy(q => q.QuestionNo)
+            var groupRows = await groupsQuery
+                .OrderBy(g => g.Part.PartNumber)
+                .ThenBy(g => g.Id)
+                .Select(g => new
+                {
+                    g.Id,
+                    PartNumber = g.Part.PartNumber ?? 5,
+                    PartName = g.Part.Name,
+                    g.TextContent,
+                    g.ImageUrl,
+                    g.AudioUrl,
+                    g.Transcript,
+                    g.TextContentTranslation,
+                    g.TranscriptTranslation,
+                })
                 .ToListAsync();
 
-            // Lấy các câu trả lời của user
+            var groupIds = groupRows.Select(g => g.Id).ToList();
+
+            // 2. Questions + answers in their OWN query (no cartesian join against the group text).
+            var questionRows = groupIds.Count == 0
+                ? new List<QuestionRow>()
+                : await _efContext
+                    .Questions
+                    .AsNoTracking()
+                    .Where(q => groupIds.Contains(q.GroupId))
+                    .OrderBy(q => q.QuestionNo)
+                    .Select(q => new QuestionRow
+                    {
+                        QuestionId = q.Id,
+                        QuestionNo = q.QuestionNo,
+                        Content = q.Content,
+                        CorrectOption = q.CorrectOption,
+                        GroupId = q.GroupId,
+                        Answers = q.Answers
+                            .OrderBy(a => a.Label)
+                            .Select(a => new ResultAnswerDto
+                            {
+                                Label = a.Label ?? "",
+                                Content = a.Content ?? "",
+                            })
+                            .ToList(),
+                    })
+                    .ToListAsync();
+
+            // 3. User answers - only the three fields the DTO actually needs.
             var userAnswers = await _efContext
                 .UserAnswers
                 .AsNoTracking()
                 .Where(ua => ua.AttemptId == attempt.Id)
-                .ToDictionaryAsync(ua => ua.QuestionId, ua => ua);
+                .Select(ua => new
+                {
+                    ua.QuestionId,
+                    ua.SelectedOption,
+                    ua.IsCorrect,
+                })
+                .ToDictionaryAsync(x => x.QuestionId, x => x);
+
+            var questionsByGroup = questionRows
+                .GroupBy(q => q.GroupId)
+                .ToDictionary(g => g.Key, g => g.ToList());
 
             return new TestResultDetailDto
             {
@@ -500,51 +644,62 @@ namespace ToeicMaster.API.Controllers
                 TotalScore = attempt.TotalScore,
                 ListeningScore = attempt.ListeningScore ?? 0,
                 ReadingScore = attempt.ReadingScore ?? 0,
-                TotalQuestions = allQuestions.Count,
+                TotalQuestions = questionRows.Count,
                 IsFullTest = isFullTest,
                 Flags = ParseQuestionIds(attempt.Flags),
                 CompletedAt = attempt.CompletedAt,
-                Questions = allQuestions
-                    .Select(q =>
+                Groups = groupRows
+                    .Select(g =>
                     {
-                        var userAnswer = userAnswers.ContainsKey(q.Id) ? userAnswers[q.Id] : null;
-                        return new ResultQuestionDto
-                        {
-                            QuestionId = q.Id,
-                            QuestionNo = q.QuestionNo,
-                            Content = q.Content ?? "",
-                            UserSelected = userAnswer?.SelectedOption ?? "",
-                            CorrectOption = q.CorrectOption ?? "",
-                            IsCorrect = userAnswer?.IsCorrect ?? false,
+                        var questions = questionsByGroup.TryGetValue(g.Id, out var rows)
+                            ? rows.Select(q =>
+                                {
+                                    var userAnswer = userAnswers.TryGetValue(q.QuestionId, out var ua)
+                                        ? ua
+                                        : null;
 
-                            ShortExplanation = canViewExplanation ? q.ShortExplanation : null,
-                            FullExplanation = canViewExplanation ? q.FullExplanation : null,
-                            ExplanationLocked = !canViewExplanation,
-
-                            GroupId = q.GroupId,
-                            GroupContent = q.Group?.TextContent,
-
-                            // Thông tin Part và media
-                            PartNumber = q.Group?.Part?.PartNumber ?? 5,
-                            PartName = q.Group?.Part?.Name ?? "Part 5",
-                            ImageUrl = q.Group?.ImageUrl,
-                            AudioUrl = q.Group?.AudioUrl,
-                            Transcript = q.Group?.Transcript,
-                            GroupContentTranslation = q.Group?.TextContentTranslation,
-                            TranscriptTranslation = q.Group?.TranscriptTranslation,
-
-                            Answers =
-                                q.Answers?.Select(a => new ResultAnswerDto
+                                    return new ResultQuestionDto
                                     {
-                                        Label = a.Label ?? "",
-                                        Content = a.Content ?? "",
-                                    })
-                                    .ToList()
-                                ?? new List<ResultAnswerDto>(),
+                                        QuestionId = q.QuestionId,
+                                        QuestionNo = q.QuestionNo,
+                                        Content = q.Content ?? "",
+                                        UserSelected = userAnswer?.SelectedOption ?? "",
+                                        CorrectOption = q.CorrectOption ?? "",
+                                        IsCorrect = userAnswer?.IsCorrect ?? false,
+                                        ExplanationLocked = !canViewExplanation,
+                                        GroupId = g.Id,
+                                        Answers = q.Answers,
+                                    };
+                                })
+                                .ToList()
+                            : new List<ResultQuestionDto>();
+
+                        return new ResultGroupDto
+                        {
+                            GroupId = g.Id,
+                            PartNumber = g.PartNumber,
+                            PartName = g.PartName,
+                            GroupContent = g.TextContent,
+                            ImageUrl = g.ImageUrl,
+                            AudioUrl = g.AudioUrl,
+                            Transcript = g.Transcript,
+                            GroupContentTranslation = g.TextContentTranslation,
+                            TranscriptTranslation = g.TranscriptTranslation,
+                            Questions = questions,
                         };
                     })
                     .ToList(),
             };
+        }
+
+        private sealed class QuestionRow
+        {
+            public int QuestionId { get; set; }
+            public int QuestionNo { get; set; }
+            public string? Content { get; set; }
+            public string? CorrectOption { get; set; }
+            public int GroupId { get; set; }
+            public List<ResultAnswerDto> Answers { get; set; } = new();
         }
 
         [HttpPost("{testId}/generate-explanations")]
@@ -711,6 +866,9 @@ namespace ToeicMaster.API.Controllers
                             group.TranscriptTranslation = translation;
 
                         await _efContext.SaveChangesAsync();
+
+                        // The cached result payload embeds these translations -> drop the old ones.
+                        InvalidateResultCache();
                     }
                 }
 

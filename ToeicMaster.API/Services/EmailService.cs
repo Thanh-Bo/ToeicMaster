@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Mail;
-using Microsoft.Extensions.Configuration; // <--- 1. BẮT BUỘC PHẢI CÓ DÒNG NÀY
 
 namespace ToeicMaster.API.Services
 {

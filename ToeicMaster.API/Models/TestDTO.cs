@@ -52,4 +52,18 @@ namespace ToeicMaster.API.Models
         public string? Label { get; set; } // A, B, C, D
         public string? Content { get; set; }
     }
+
+    // 3. DTO dùng cho API lấy thông tin rút gọn của 1 đề (GET /api/v1/tests/{guid}/summary)
+    //    Không kèm câu hỏi/đáp án -> dùng cho trang chọn Part.
+    public class TestInfoDto : TestSummaryDto
+    {
+        public List<PartSummaryDto> Parts { get; set; } = new();
+    }
+
+    public class PartSummaryDto
+    {
+        public int PartNumber { get; set; }
+        public string? Name { get; set; }
+        public int QuestionCount { get; set; }
+    }
 }

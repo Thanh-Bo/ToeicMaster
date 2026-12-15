@@ -4,26 +4,9 @@ import { useState, useEffect } from "react";
 import { Flame, CheckCircle, FileText, Award, Target, Clock, TrendingUp, AlertTriangle, Check, Circle, Lock } from "lucide-react";
 import { useAuth } from "../../contexts/AuthContext";
 import { ProFeatureModal } from "../../components/grammar/ProFeatureModal";
-import { statisticsService, DashboardStats, PartAnalysis, ProgressData, StreakData } from "../../services/statisticsService";
+import { statisticsService, DashboardStats, PartAnalysis, StreakData } from "../../services/statisticsService";
 
-interface PartsAnalysisResponse {
-  period: string;
-  parts: PartAnalysis[];
-  strengths: string[];
-  weaknesses: string[];
-}
 
-interface ProgressResponse {
-  period: string;
-  chartData: ProgressData[];
-  summary: {
-    totalTests: number;
-    averageScore: number;
-    bestScore: number;
-    trend: number;
-    trendDirection: string;
-  };
-}
 
 type PeriodType = "7days" | "30days" | "90days" | "1year" | "alltime";
 
@@ -42,8 +25,7 @@ export default function ProgressTab() {
   const [selectedPeriod, setSelectedPeriod] = useState<PeriodType>(isPro ? "30days" : "alltime");
   const [showProModal, setShowProModal] = useState(false);
   const [dashboard, setDashboard] = useState<DashboardStats | null>(null);
-  const [partsData, setPartsData] = useState<PartsAnalysisResponse | null>(null);
-  const [progressData, setProgressData] = useState<ProgressResponse | null>(null);
+  const [partsData, setPartsData] = useState<PartAnalysis | null >(null);
   const [streakData, setStreakData] = useState<StreakData | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -61,16 +43,16 @@ export default function ProgressTab() {
   const loadAllStats = async () => {
     setLoading(true);
     try {
-      const [dashboardRes, partsRes, progressRes, streakRes] = await Promise.all([
+      const [dashboardRes, partsRes, streakRes] = await Promise.all([
         statisticsService.getDashboard(selectedPeriod).catch(() => null),
         statisticsService.getPartsAnalysis(selectedPeriod).catch(() => null),
-        statisticsService.getProgress(selectedPeriod).catch(() => null),
+   
         statisticsService.getStreak().catch(() => null)
       ]);
 
       setDashboard(dashboardRes);
       setPartsData(partsRes);
-      setProgressData(progressRes);
+
       setStreakData(streakRes);
     } catch (error) {
       console.error("Failed to load statistics:", error);
@@ -207,7 +189,7 @@ export default function ProgressTab() {
             { icon: <Award className="w-5 h-5" />, value: dashboard.tests.averageScore, label: "Điểm TB", colored: true, pct: dashboard.tests.averageScore / 9.9, colorClass: "bg-indigo-500/10 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-400" },
             { icon: <CheckCircle className="w-5 h-5" />, value: dashboard.practice.totalQuestions, label: "Câu đã làm", colorClass: "bg-purple-500/10 text-purple-600 dark:bg-purple-500/20 dark:text-purple-400" },
             { icon: <Target className="w-5 h-5" />, value: `${dashboard.practice.accuracy}%`, label: "Độ chính xác", colored: true, pct: dashboard.practice.accuracy, colorClass: "bg-emerald-500/10 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-400" },
-            { icon: <Clock className="w-5 h-5" />, value: `${dashboard.totalLearningTimeMinutes}m`, label: "Thời gian học", colorClass: "bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400" },
+            { icon: <Clock className="w-5 h-5" />, value: `${dashboard.practice.totalTimeMinutes}m`, label: "Thời gian học", colorClass: "bg-amber-500/10 text-amber-600 dark:bg-amber-500/20 dark:text-amber-400" },
           ].map((card, i) => (
             <div key={i} className="bg-white/80 dark:bg-zinc-900/60 backdrop-blur-md border border-gray-200/50 dark:border-zinc-800/50 rounded-2xl p-4 sm:p-5 hover:shadow-lg transition-all duration-300 hover:scale-[1.02] flex items-center gap-3 sm:gap-4">
               <div className={`p-2.5 rounded-xl ${card.colorClass} shrink-0`}>

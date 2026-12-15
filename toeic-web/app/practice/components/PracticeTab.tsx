@@ -2,21 +2,8 @@
 
 import Link from "next/link";
 import { Clock, BookOpen, Play, Crown } from "lucide-react";
+import { TestSummary } from "@/app/types";
 
-interface TestSummary {
-  id: number;
-  testGuid: string;
-  title: string;
-  slug?: string;
-  type?: string;
-  duration: number;
-  totalQuestions: number;
-  totalParticipants?: number;
-  completed?: boolean;
-  isExplanationPremiumRequired?: boolean;
-  canViewExplanation?: boolean;
-  createdAt?: string;
-}
 
 interface PracticeTabProps {
   tests: TestSummary[];

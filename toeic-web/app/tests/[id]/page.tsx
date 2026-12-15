@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { testService } from "@/app/services/testService";
 import { CommentSection } from "@/app/components/comments/CommentSection";
@@ -32,44 +32,102 @@ const PART_METADATA: Record<number, { type: 'listening' | 'reading', icon: any, 
 const DURATIONS = [
   { label: "Mặc định (120 phút)", value: 120 },
   { label: "60 phút", value: 60 },
-  { label: "30 phút", value: 30 },
+  { label: "30 phút", value: 30 },  
   { label: "10 phút", value: 10 },
   { label: "Không giới hạn", value: 0 },
 ];
+
+type PartOption = { id: number; name: string; questionCount?: number };
+
+interface TestPartInfo {
+  partNumber: number;
+  name: string | null;
+  questionCount: number;
+}
+
+interface TestInfo {
+  id: number;
+  testGuid: string;
+  title: string;
+  duration: number;
+  totalQuestions: number;
+  parts: TestPartInfo[];
+}
 
 export default function TestOverviewPage() {
   const params = useParams();
   const router = useRouter();
   const testId = params.id as string;
 
-  const [testInfo, setTestInfo] = useState<any>(null);
+  const [testInfo, setTestInfo] = useState<TestInfo | null>(null);
   const [selectedParts, setSelectedParts] = useState<number[]>([
     1, 2, 3, 4, 5, 6, 7,
   ]);
   const [duration, setDuration] = useState<number>(120);
   const [customMode, setCustomMode] = useState(false);
   const [customMinutes, setCustomMinutes] = useState("45");
-  const [loading, setLoading] = useState(true);
+  const [titleLoading, setTitleLoading] = useState(true);
   const [startError, setStartError] = useState<string | null>(null);
+  // Người dùng đã tự bấm chọn Part chưa? (tránh ghi đè lựa chọn của họ)
+  const userTouchedParts = useRef(false);
 
-  // Suy ra từ selectedParts thay vì giữ state riêng -> tránh lệch trạng thái
-  const allSelected = selectedParts.length === PARTS.length;
-
+  // Chỉ tải metadata (1 dòng + vài dòng đếm câu), KHÔNG tải câu hỏi.
+  // Trước đây trang này gọi /full (cả đề, join ~800 dòng) chỉ để lấy title.
   useEffect(() => {
-    const fetchInfo = async () => {
-      try {
-        const res = await testService.getTestFull(testId);
-        setTestInfo(res.data);
-      } catch (error) {
+    let cancelled = false;
+    testService
+      .getTestInfo(testId)
+      .then((res) => {
+        if (cancelled) return;
+        const info: TestInfo = res.data;
+        setTestInfo(info);
+        // Chọn sẵn đúng các Part có thật trong đề
+        if (!userTouchedParts.current && info?.parts?.length) {
+          setSelectedParts(info.parts.map((p) => p.partNumber));
+        }
+      })
+      .catch((error) => {
         console.error("Lỗi tải thông tin đề thi:", error);
-      } finally {
-        setLoading(false);
-      }
+        if (!cancelled) toast.error("Không tải được thông tin đề thi.");
+      })
+      .finally(() => {
+        if (!cancelled) setTitleLoading(false);
+      });
+    return () => {
+      cancelled = true;
     };
-    fetchInfo();
   }, [testId]);
 
+  // Danh sách Part hiển thị: ưu tiên dữ liệu thật từ DB, fallback về hằng số PARTS
+  const partOptions: PartOption[] = useMemo(() => {
+    const fromDb = (testInfo?.parts ?? [])
+      .filter((p) => p.partNumber >= 1 && p.partNumber <= 7)
+      .sort((a, b) => a.partNumber - b.partNumber);
+
+    if (fromDb.length > 0) {
+      return fromDb.map((p) => ({
+        id: p.partNumber,
+        name: p.name
+          ? /^part\b/i.test(p.name)
+            ? p.name
+            : `Part ${p.partNumber}: ${p.name}`
+          : `Part ${p.partNumber}`,
+        questionCount: p.questionCount,
+      }));
+    }
+    return PARTS.map((p) => ({ id: p.id, name: p.name }));
+  }, [testInfo]);
+
+  const totalQuestionCount =
+    testInfo?.totalQuestions ||
+    partOptions.reduce((sum, p) => sum + (p.questionCount ?? 0), 0);
+
+  // Suy ra từ selectedParts thay vì giữ state riêng -> tránh lệch trạng thái
+  const allSelected =
+    partOptions.length > 0 && selectedParts.length === partOptions.length;
+
   const togglePart = (id: number) => {
+    userTouchedParts.current = true;
     setSelectedParts((prev) =>
       prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id],
     );
@@ -77,7 +135,8 @@ export default function TestOverviewPage() {
   };
 
   const handleToggleAll = () => {
-    setSelectedParts(allSelected ? [] : PARTS.map((part) => part.id));
+    userTouchedParts.current = true;
+    setSelectedParts(allSelected ? [] : partOptions.map((part) => part.id));
     if (startError) setStartError(null);
   };
 
@@ -107,13 +166,6 @@ export default function TestOverviewPage() {
     );
   };
 
-  if (loading)
-    return (
-      <div className="min-h-screen bg-gray-50/50 dark:bg-zinc-950 flex items-center justify-center">
-        <div className="animate-spin rounded-full h-8 w-8 border-2 border-gray-200 dark:border-zinc-700 border-t-gray-900 dark:border-t-white" />
-      </div>
-    );
-
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-zinc-950">
       <PageHeader />
@@ -130,14 +182,20 @@ export default function TestOverviewPage() {
               Quay lại danh sách đề
             </Link>
             <h1 className="text-xl sm:text-2xl font-black text-gray-900 dark:text-white tracking-tight">
-              {testInfo?.title}
+              {testInfo?.title ? (
+                testInfo.title
+              ) : titleLoading ? (
+                <span className="inline-block h-6 w-64 max-w-full align-middle rounded bg-gray-200 dark:bg-zinc-800 animate-pulse" />
+              ) : (
+                "Đề thi"
+              )}
             </h1>
             <div className="flex flex-wrap gap-2 mt-2.5">
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400 border border-blue-100/50 dark:border-blue-900/30">
-                200 câu hỏi
+                {totalQuestionCount > 0 ? `${totalQuestionCount} câu hỏi` : "…"}
               </span>
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 dark:bg-emerald-950/30 text-emerald-600 dark:text-emerald-400 border border-emerald-100/50 dark:border-emerald-900/30">
-                7 Parts
+                {partOptions.length} Parts
               </span>
             </div>
           </div>
@@ -166,9 +224,11 @@ export default function TestOverviewPage() {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                {PARTS.map((part) => {
+                {partOptions.map((part) => {
                   const checked = selectedParts.includes(part.id);
-                  const meta = PART_METADATA[part.id];
+                  const meta =
+                    PART_METADATA[part.id] ??
+                    ({ type: "reading", icon: BookOpen, label: "Reading" } as const);
                   const IconComponent = meta.icon;
                   return (
                     <label

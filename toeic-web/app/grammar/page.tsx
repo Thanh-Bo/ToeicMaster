@@ -9,7 +9,7 @@ import { GrammarProgressTab } from "@/app/components/grammar/GrammarProgressTab"
 import { GroupAnalysis } from "@/app/components/grammar/GroupAnalysis";
 import { ProFeatureModal } from "@/app/components/grammar/ProFeatureModal";
 import { useAuth } from "@/app/contexts/AuthContext";
-import type { GrammarTopic } from "@/app/types";
+
 import {
   Book,
   Flame,
@@ -35,6 +35,7 @@ import {
   Lock,
 } from "lucide-react";
 import { PageHeader } from "../components";
+import { GrammarTopic } from "../types/grammar";
 
 interface GrammarGroup {
   id: number;

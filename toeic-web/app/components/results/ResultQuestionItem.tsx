@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import {
   Loader2,
   Bookmark,
@@ -23,7 +24,6 @@ const BASE_URL = "http://localhost:5298"; // Hoặc import từ file config
 interface Props {
   q: any;
 
-  currentQuestionId: number | null;
   // Các dữ liệu cần thiết từ cha truyền xuống
   isBookmarked: boolean;
   isBookmarkLoading: boolean;
@@ -35,10 +35,9 @@ interface Props {
   onToggleDetail: (id: number) => void;
 }
 
-export default function ResultQuestionItem({
+function ResultQuestionItem({
   q,
 
-  currentQuestionId,
   isBookmarked,
   isBookmarkLoading,
   isExplainLoading,
@@ -69,9 +68,7 @@ export default function ResultQuestionItem({
 
   return (
     <div
-      className={`p-2 xs:p-3 sm:p-4 rounded-lg xs:rounded-xl transition-colors ${
-        currentQuestionId === q.questionId ? "" : ""
-      }`}
+      className="p-2 xs:p-3 sm:p-4 rounded-lg xs:rounded-xl transition-colors"
     >
       <div className="flex gap-2 xs:gap-2.5 sm:gap-3 mb-2 xs:mb-3 sm:mb-4">
         <span
@@ -339,3 +336,6 @@ export default function ResultQuestionItem({
     </div>
   );
 }
+
+// Chỉ render lại khi đúng câu hỏi đó thay đổi (patch immutable ở trang cha).
+export default memo(ResultQuestionItem);
