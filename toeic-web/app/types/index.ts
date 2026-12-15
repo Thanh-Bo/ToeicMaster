@@ -7,3 +7,5 @@ export type * from "./statistics";
 export type * from "./bookmark";
 export type * from "./reading";
 export type * from "./comment";
+export type * from "./grammar";
+export type * from "./vocabulary";

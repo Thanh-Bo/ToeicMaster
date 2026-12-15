@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { vocabularyService } from "@/app/services/vocabularyService";
 import { adminService } from "@/app/services/adminService";
 import { Crown, Loader, Lock, Unlock } from "lucide-react";
-import type { VocabularyTopic } from "@/app/types";
+import type { VocabularyTopic } from "@/app/types/vocabulary";
 
 export default function VocabularyManagement() {
   const [topics, setTopics] = useState<VocabularyTopic[]>([]);

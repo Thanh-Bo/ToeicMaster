@@ -1,13 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { Grammar, QuestionGrammar } from "@/app/types";
+
 import { GrammarTopicDetail } from "./GrammarTopicDetail";
 import { RandomPracticeTab } from "./RandomPracticeTab";
 import { ChevronLeft, BookOpen, Crown, Dices, CheckCircle } from "lucide-react";
-import { GrammarStatus } from "@/app/types";
+
 import Link from "next/link";
 import { useAuth } from "@/app/contexts/AuthContext";
+import { GrammarStatus,Grammar, QuestionGrammar } from "@/app/types/grammar";
 
 interface GrammarTopicRulesListProps {
   topicTitle: string;

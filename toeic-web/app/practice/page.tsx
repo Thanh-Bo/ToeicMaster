@@ -27,9 +27,7 @@ export default function PracticePage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [filterStatus, setFilterStatus] = useState<
-    "all" | "completed" | "not-completed"
-  >("all");
+
   const [filterPrefix, setFilterPrefix] = useState<string>("all");
   const [activeTab, setActiveTab] = useState<
     "practice" | "progress" | "history" | "bookmarks"

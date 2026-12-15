@@ -43,7 +43,9 @@ export default function ProgressTab() {
   const loadAllStats = async () => {
     setLoading(true);
     try {
+      /// Promiss.all is an array input order 
       const [dashboardRes, partsRes, streakRes] = await Promise.all([
+        // catch null is each request fail alone 
         statisticsService.getDashboard(selectedPeriod).catch(() => null),
         statisticsService.getPartsAnalysis(selectedPeriod).catch(() => null),
    
